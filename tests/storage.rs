@@ -218,3 +218,32 @@ fn revoking_all_writes_persists_no_callable_or_contact() {
     assert_eq!(writable.adaptation().learning_frames, 3);
     assert_eq!(writable.adaptation().added, ["position"]);
 }
+
+#[test]
+fn legacy_checkpoint_is_revalidated_and_migrated_without_inheriting_permissions() {
+    let dir = tempdir().unwrap();
+    start(MIXER, dir.path(), 5).finish();
+    let path = dir.path().join("mixer.adapter.json");
+    let mut existing: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(existing["format"], 2);
+    existing["format"] = json!(1);
+    fs::write(&path, serde_json::to_vec(&existing).unwrap()).unwrap();
+    assert!(AdapterStore::open(dir.path(), "mixer").is_err());
+    for link in existing["links"].as_array_mut().unwrap() {
+        assert!(link.as_object_mut().unwrap().remove("schema").is_some());
+    }
+    fs::write(&path, serde_json::to_vec(&existing).unwrap()).unwrap();
+    let mut v6 = start(MIXER, dir.path(), 6);
+    let status = v6.status();
+    assert_eq!(status["adaptation"]["reused"], json!([]));
+    assert_eq!(status["adaptation"]["learning_frames"], 9);
+    assert_eq!(status["adaptation"]["removed"], json!(["reverb"]));
+    v6.write("reverb", 50, false);
+    v6.finish();
+    let updated: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(updated["format"], 2);
+    assert!(updated["links"][0]["schema"]["reader_signature"].is_string());
+    let mut again = start(MIXER, dir.path(), 6);
+    assert_eq!(again.status()["adaptation"]["learning_frames"], 0);
+    again.finish();
+}

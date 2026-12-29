@@ -1,13 +1,76 @@
 # NERVA AutoAPI
 
-Forschungsziel ist eine native Rust-Bibliothek, die explizit registrierte
-Host-Schnittstellen durch lokale neuronale Kopplung mit externen Formaten verbindet.
-Die Bibliothek bleibt unabhängig von ARCS.
+AutoAPI entdeckt öffentliche Rust-Funktionen in einem vom Host gewählten
+Modul. NERVA lernt aus beobachteten Zustandsänderungen, welcher Schreiber
+welchen Messwert beeinflusst. Der Host bestimmt, welche Aufrufe und
+Nebenwirkungen zulässig sind. Die Bibliothek arbeitet unabhängig von ARCS.
 
-## Schnellstart mit zwei aktualisierbaren Programmen
+Für die folgenden Befehle braucht man Cargo und den lokalen Framework-Ordner
+`../NERVA`. Alle Befehle laufen in `Adaptiv_api`.
 
-Benötigt werden Rust mit Cargo und das lokale Framework im Nachbarordner
-`../NERVA`. Die Befehle laufen im Verzeichnis `Adaptiv_api`.
+## Externe Programme und Geräteadapter
+
+[autoapi-link](docs/adapters.md) verbindet zwei lokale Programme über JSON Lines.
+Das Beispiel koppelt einen Python-Sensor mit einem simulierten Roboterantrieb.
+Beide laufen ohne Rust-Abhängigkeit. Standardmäßig bleibt es bei der Vorschau.
+Für laufende Dienste gibt es den optionalen [HTTP-Adapter](docs/adapters.md#laufende-dienste-über-http-und-https).
+[Strukturierte Befehle](docs/adapters.md#strukturierte-befehle) unterstützen Texte, Listen und verschachtelte Parameter.
+
+## Stufe 2 · Funktionen ohne Registrierungsliste entdecken
+
+```sh
+cargo run --locked --example discovery
+```
+
+[Das Beispiel](examples/discovery.rs) bindet ein
+[gewöhnliches Rust-Modul](examples/device/station.rs) mit einer Zeile ein.
+
+```rust,ignore
+autoapi::discover_file!(mod device, "examples/device/station.rs");
+```
+
+AutoAPI erfasst auch die freie Funktion `get_temperature() -> f64`.
+Beim Aufruf von `pulse(4)` sieht es den verschachtelten Aufruf von `sample()`
+und die Änderung von 0 auf 18. Aus fünf weiteren Aufrufen des Programms
+entsteht ein Vorschlag. Die anschließende Prüfung auf 16 unabhängigen Kopien
+bestätigt die Beziehung **sample = 2 × Eingabe + 10**. Der Sollwert 30 ist
+erreichbar, 31 wird abgelehnt. `status` bleibt nur lesbar.
+
+Für eigenen Code genügt auch `#[autoapi::discover]` an einem `impl` oder
+Inline-Modul. Die [Anleitung für Hosts](docs/entdeckung.md) beschreibt
+die Freigaben, unterstützten Signaturen, Beobachtungen und Grenzen.
+Das reine Hinzufügen der Cargo-Abhängigkeit kann keine fremden Rust-Module
+instrumentieren.
+
+## Zwei Programme koppeln und im Betrieb aktualisieren
+
+```sh
+cargo build --locked --bins
+target/debug/connect greenhouse --updates
+target/debug/connect mixer --updates
+```
+
+Der [Client](src/bin/connect.rs) startet einen [Sensor](src/bin/sensor.rs)
+und ein Zielprogramm als getrennte lokale Prozesse. Er kennt die Steuerbefehle
+der Simulation für den nächsten Messwert und den Versionswechsel.
+Die Kanäle, Zuordnungen und Umrechnungen erhält er über AutoAPI.
+Die gleiche `Bridge` begleitet alle drei Durchläufe.
+
+| Sensor | Gewächshaus | Ergebnis nach Prüfung und Rücklesen |
+|---|---|---|
+| V1 mit Fahrenheit und Prozent | V1 | 95 °F ergeben 35 °C, 60 % Luftfeuchtigkeit bleiben 60 % |
+| V2 mit neuen Namen, Typen und Einheiten | V2 mit geänderten Schreibern | 25 °C bleiben 25 °C, 500 ‰ ergeben 50 % |
+| V3 mit zwei Temperaturquellen | V2 | Temperatur bleibt unverändert, 400 ‰ ergeben 40 % |
+
+Helligkeit und Luftfeuchtigkeit durchlaufen dieselben Prozentwerte.
+Die Helligkeit wird weder an die Luftfeuchtigkeit noch an die Lautstärke
+des Mischpults gekoppelt. Beim Mischpult gibt es in allen drei Durchläufen
+null Übertragungen. Die Bedeutung stammt aus einem
+[begrenzten Wortschatz und expliziten Einheiten](src/semantics.rs).
+Die neuronalen Kontakte entstehen durch Beobachtung. Eine inhaltliche
+Gleichwertigkeit beliebiger Funktionen lässt sich daraus nicht ableiten.
+
+## Getrennte Builds von zwei aktualisierbaren Programmen
 
 ```sh
 cargo run --locked --example releases
@@ -50,7 +113,7 @@ Dateiinhalt und startet anschließend die gespeicherte V2-Binärdatei erneut.
 | Neustart V5 | 4 | 0 | 0 | 0 | 0 | 64 |
 | V5 → V6 | 3 | 0 | 0 | 1 | 0 | 48 |
 
-Ein Lernschritt entspricht einem Aufruf von `Experiment::observe`. Jeder
+Ein Lernschritt entspricht hier einem Aufruf von `Coupling::observe_change`. Jeder
 neue oder veränderte Schreibpfad benötigt drei davon. Auch übernommene
 Pfade durchlaufen bei einem Update die vollständige Prüfung. Die Zahlen
 messen Lernarbeit und Prüfaufrufe, keine Laufzeitbeschleunigung.
@@ -109,10 +172,11 @@ bei partieller Umbelegung systematisch zu messen.
 
 ## Zielarchitektur und Reihenfolge
 
-1. **AP01–05** · NERVA anbinden, Kanalzuordnung und Konsolidierung untersuchen.
-   Nach dem Stabilitätsnachweis ergänzen `core`, `macros`, `registry` und
-   `discovery` typisierte Verträge und explizite Registrierung für Funktionen,
-   Daten, Ereignisse und Zustände. Nur geänderte Anschlüsse lösen neues Lernen aus.
+1. **AP01–05** · NERVA lernt und konsolidiert die Kanalzuordnung. Das
+   [Rust-Makro](crates/autoapi-macros/src/lib.rs) erzeugt die Registry.
+   [Discovery](src/discovery.rs) prüft den gewählten Umfang und
+   [Survey](src/survey.rs) lernt aus Aufrufen des Hosts.
+   Nur neue oder veränderte lokale Schreibpfade benötigen neues Training.
 2. **AP06–07** · `verification` prüft Zuordnungen, Transformationen, Eingaben
    und Ausgaben deterministisch. `storage` versioniert geprüfte Strukturen.
    `runtime` darf nur für die aktuelle Host-Version gültige Adapter aufrufen.
@@ -167,10 +231,10 @@ target/debug/probe target/debug/panel 1700 rpm
 target/debug/probe target/debug/panel 42 brightness
 ```
 
-Der Host registriert Methoden mit
-`adaptive_host!(Panel::default(), Panel, read [rpm, brightness], write [alpha, beta])`.
-Die Reihenfolge der beiden Listen ist unabhängig. Der Client wählt den
-gewünschten Messwert. Nur der Host kennt die internen Schreiber.
+Am [Panel](src/bin/panel.rs) erfasst `#[autoapi::discover]` die öffentlichen
+Methoden. Der Host erlaubt isolierte Proben mit `Policy::isolated()`.
+Der Client wählt den gewünschten Messwert. Nur der Host kennt die internen
+Schreiber.
 
 Bei der Kalibrierung testet der Host je Schreiber alle Eingaben 1 bis 16
 auf frischen Zustandskopien. Mindestens fünf akzeptierte Eingaben müssen
@@ -232,7 +296,7 @@ und `learning_frames` zählt NERVA-Lernschritte. Normale Anfragen und die
 erneute Auswahl der aktiven Version lassen diesen Bericht unverändert.
 
 Der Versionswechsel läuft synchron. Der Dummy kopiert den Programmzustand
-und gibt die neue Registry vor. AutoAPI prüft den Kandidaten separat und
+und wählt die freigegebene Revision. AutoAPI prüft den Kandidaten separat und
 tauscht ihn erst nach erfolgreicher Verifikation und gegebenenfalls
 Speicherung aus. Beim Rückwechsel bleiben Zustandswerte im Prozess erhalten.
 Ein Wert außerhalb der alten Schrittweite lässt sich dort weiterhin lesen.
@@ -251,8 +315,12 @@ startet mit dem Standardzustand des Dummys. Die Version bestimmt der Host
 über den Build oder `--revision`. Standardmäßig startet die Simulation mit V1.
 
 [AdapterStore](src/storage.rs) speichert je Anwendung den letzten geprüften
-Stand als `<programm>.adapter.json` mit Formatversion, Programmkennung,
+Stand als `<programm>.adapter.json` mit Formatversion 2, Programmkennung,
 Revision, Kanalnamen, geschützten NERVA-Kontakten und Umrechnungen.
+Bei der automatischen Erfassung enthält `schema` zusätzlich beide Signaturen
+und die aus den Methoden abgeleiteten Bedeutungen. Einträge aus Format 1
+werden eingelesen und bei der ersten automatischen Erfassung neu gelernt.
+Ältere Programmstände können Dateien aus Format 2 nicht lesen.
 `accepted_mask` vermerkt für die 16 Probewerte die Zustimmung des Schreibers.
 Funktionszeiger, Berechtigungen und Anwendungsdaten werden nicht gespeichert.
 Eine Sperrdatei schließt weitere kooperierende Schreiber für diese Anwendung aus.
@@ -260,16 +328,16 @@ Der Austausch erfolgt per temporärer Datei im selben Verzeichnis. Ein Fehler
 beim Laden oder Speichern lässt die bisherige Datei bestehen. Nur ein
 vertrauenswürdiges lokales Verzeichnis verwenden.
 
-[AdaptiveHost](src/adaptive.rs) sucht frühere Kontakte über die Namen des
+[AutoAPI](src/adaptive.rs) sucht frühere Kontakte über die Namen des
 Lesers und des Schreibers. Die Position der Methoden darf sich ändern.
 [Die Verifikation](src/evidence.rs) prüft die beobachteten Werte, die
 Akzeptanz der Testeingaben und alle sichtbaren Nebenwirkungen. Ein passender
-geschützter Kontakt wird übernommen. Wenn Name oder Verhalten abweichen,
+geschützter Kontakt wird übernommen. Wenn Name, Signatur, Bedeutung oder Verhalten abweichen,
 entsteht ein neuer Kandidat. Eine abschließende Prüfung fordert eine
 eindeutige Zuordnung aller Schreibpfade. Ein entfernter Schreiber kann durch
 einen gespeicherten Kontakt keine Berechtigung erlangen.
 
-### Eigene Rust-Integration
+### Stufe 1 · Manuelle Registrierung
 
 ```rust,ignore
 let host = autoapi::adaptive_host!(
@@ -297,6 +365,11 @@ cargo test --locked --test updates -- --nocapture --test-threads=1
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```
+
+Die Tests für [Erfassung](tests/discovery.rs), [bestehende Rust-Dateien](tests/module_file.rs),
+[Beobachtung](tests/survey.rs) und [Prozesskopplung](tests/bridge.rs)
+prüfen unter anderem irreführende Korrelationen, gesperrte Nebenwirkungen,
+mehrdeutige Einheiten und den Widerruf von Freigaben nach einem Update.
 
 Die [Prozesstests](tests/updates.rs) prüfen alle 50 geordneten Versionspaare
 von V1, V2, V4, V5 und V6 beider Dummys einschließlich identischer Versionen.

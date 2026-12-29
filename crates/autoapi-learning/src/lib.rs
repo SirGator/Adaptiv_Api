@@ -28,14 +28,38 @@ pub enum Rejection {
     Contract,
 }
 
-/// A complete frame describes all currently active sources and targets.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Experiment<const N: usize> {
+/// A verified edge in a dynamically sized set of contacts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Connection {
+    pub target: usize,
+    pub contact: ConsolidatedContact,
+}
+
+/// Sparse NERVA contacts for a discovered registry. Writers must each have
+/// one unique target. Extra readers may be independent, read-only sensors.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Coupling {
+    sources: usize,
+    targets: usize,
     contacts: BTreeMap<(usize, usize), ContextContact>,
 }
 
-impl<const N: usize> Experiment<N> {
-    /// Carry a verified contact into a fresh candidate without learning.
+impl Coupling {
+    pub fn new(sources: usize, targets: usize) -> Self {
+        Self {
+            sources,
+            targets,
+            contacts: BTreeMap::new(),
+        }
+    }
+
+    fn contacts_for(
+        &self,
+        source: usize,
+    ) -> impl Iterator<Item = (&(usize, usize), &ContextContact)> {
+        self.contacts.range((source, 0)..=(source, usize::MAX))
+    }
+
     /// The caller still has to verify the whole candidate and its contract.
     pub fn retain(
         &mut self,
@@ -43,69 +67,104 @@ impl<const N: usize> Experiment<N> {
         target: usize,
         contact: ConsolidatedContact,
     ) -> Result<(), Rejection> {
-        if source >= N || target >= N {
+        if source >= self.sources || target >= self.targets {
             return Err(Rejection::Missing);
         }
-        if self
-            .contacts
-            .range((source, 0)..=(source, usize::MAX))
-            .next()
-            .is_some()
-        {
+        if self.contacts_for(source).next().is_some() {
             return Err(Rejection::Ambiguous);
         }
         self.contacts.insert((source, target), contact.0);
         Ok(())
     }
 
-    pub fn observe(&mut self, sources: [bool; N], targets: [bool; N]) {
-        for (i, present) in sources.into_iter().enumerate() {
-            if !present {
-                continue;
-            }
-            for (j, matched) in targets.into_iter().enumerate() {
-                if matched || self.contacts.contains_key(&(i, j)) {
-                    let gate = self.contacts.entry((i, j)).or_default();
-                    gate.update(true, matched);
-                    if *gate == ContextContact::Empty {
-                        self.contacts.remove(&(i, j));
-                    }
+    fn observe_source(&mut self, source: usize, active: impl Fn(usize) -> bool) {
+        for j in 0..self.targets {
+            let matched = active(j);
+            if matched || self.contacts.contains_key(&(source, j)) {
+                let gate = self.contacts.entry((source, j)).or_default();
+                gate.update(true, matched);
+                if *gate == ContextContact::Empty {
+                    self.contacts.remove(&(source, j));
                 }
             }
         }
     }
 
-    pub fn contact_count(&self) -> usize {
-        self.contacts.len()
-    }
-
-    /// Require a unique protected bijection and an independent host contract.
-    pub fn verify(&self, allowed: impl Fn(usize, usize) -> bool) -> Result<Mapping<N>, Rejection> {
-        if N == 0 {
+    pub fn observe_change(&mut self, source: usize, target: usize) -> Result<(), Rejection> {
+        if source >= self.sources || target >= self.targets {
             return Err(Rejection::Missing);
         }
-        let mut routes = [0; N];
-        let mut used = [false; N];
-        for (i, target) in routes.iter_mut().enumerate() {
-            let mut candidates = self.contacts.range((i, 0)..=(i, usize::MAX));
+        self.observe_source(source, |j| j == target);
+        Ok(())
+    }
+
+    pub fn verify(
+        &self,
+        allowed: impl Fn(usize, usize) -> bool,
+    ) -> Result<Vec<Connection>, Rejection> {
+        if self.sources == 0 {
+            return Err(Rejection::Missing);
+        }
+        let mut routes = Vec::new();
+        let mut used = std::collections::BTreeSet::new();
+        for i in 0..self.sources {
+            let mut candidates = self.contacts_for(i);
             let (&(_, j), gate) = candidates.next().ok_or(Rejection::Missing)?;
             if candidates.next().is_some() {
                 return Err(Rejection::Ambiguous);
             }
-            if *gate != ContextContact::Protected {
-                return Err(Rejection::Unstable);
-            }
-            if used[j] {
+            let contact = ConsolidatedContact::try_from(*gate).map_err(|_| Rejection::Unstable)?;
+            if !used.insert(j) {
                 return Err(Rejection::Collision);
             }
             if !allowed(i, j) {
                 return Err(Rejection::Contract);
             }
-            used[j] = true;
-            *target = j;
+            routes.push(Connection { target: j, contact });
         }
-        let gates = std::array::from_fn(|i| ConsolidatedContact(self.contacts[&(i, routes[i])]));
-        Ok(Mapping { routes, gates })
+        Ok(routes)
+    }
+}
+
+/// A complete frame describes all currently active sources and targets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Experiment<const N: usize>(Coupling);
+
+impl<const N: usize> Default for Experiment<N> {
+    fn default() -> Self {
+        Self(Coupling::new(N, N))
+    }
+}
+
+impl<const N: usize> Experiment<N> {
+    pub fn retain(
+        &mut self,
+        source: usize,
+        target: usize,
+        contact: ConsolidatedContact,
+    ) -> Result<(), Rejection> {
+        self.0.retain(source, target, contact)
+    }
+
+    pub fn observe(&mut self, sources: [bool; N], targets: [bool; N]) {
+        for (i, present) in sources.into_iter().enumerate() {
+            if present {
+                self.0.observe_source(i, |j| targets[j]);
+            }
+        }
+    }
+
+    pub fn contact_count(&self) -> usize {
+        self.0.contacts.len()
+    }
+
+    /// Require a unique protected bijection and an independent host contract.
+    pub fn verify(&self, allowed: impl Fn(usize, usize) -> bool) -> Result<Mapping<N>, Rejection> {
+        let edges = self.0.verify(allowed)?;
+        Ok(Mapping {
+            routes: std::array::from_fn(|i| edges[i].target),
+            gates: std::array::from_fn(|i| edges[i].contact),
+        })
     }
 }
 

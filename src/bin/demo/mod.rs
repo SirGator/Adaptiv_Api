@@ -1,5 +1,5 @@
-//! Update control and diagnostics exist only in the two simulations.
-use autoapi::{Adaptation, Adapter, AdapterStore, AdaptiveHost, Reply, Request, serve_frames};
+//! Shared version controls and diagnostics for the two writable simulations.
+use autoapi::{Adaptation, Adapter, AdapterStore, AutoApi, Reply, Request, serve_frames};
 use serde::{Deserialize, Serialize};
 use std::{io, path::PathBuf};
 
@@ -39,27 +39,7 @@ enum Response {
     Status { version: u8, adaptation: Adaptation },
 }
 
-pub trait Running<S> {
-    fn state_copy(&self) -> S;
-    fn adapter(&self) -> Adapter;
-    fn report(&self) -> &Adaptation;
-    fn call(&mut self, request: Request) -> Reply;
-}
-impl<S: Clone, const N: usize> Running<S> for AdaptiveHost<S, N> {
-    fn state_copy(&self) -> S {
-        self.state().clone()
-    }
-    fn adapter(&self) -> Adapter {
-        self.adapter()
-    }
-    fn report(&self) -> &Adaptation {
-        self.adaptation()
-    }
-    fn call(&mut self, request: Request) -> Reply {
-        self.handle(request)
-    }
-}
-pub type Build<S> = Result<Box<dyn Running<S>>, &'static str>;
+pub type Build<S> = Result<AutoApi<S>, &'static str>;
 
 #[derive(Default)]
 struct Options {
@@ -97,7 +77,7 @@ impl Options {
     }
 }
 
-pub fn run<S: Default>(build: fn(S, u8, &Adapter) -> Build<S>) -> io::Result<()> {
+pub fn run<S: Default + Clone>(build: fn(S, u8, &Adapter) -> Build<S>) -> io::Result<()> {
     let options = Options::parse()?;
     if FIXED.is_some() && options.revision.is_some() {
         return Err(io::Error::other("this build has a fixed revision"));
@@ -108,6 +88,9 @@ pub fn run<S: Default>(build: fn(S, u8, &Adapter) -> Build<S>) -> io::Result<()>
         .transpose()?;
     // A checkpoint never selects which registry the host exposes.
     let mut version = FIXED.or(options.revision).unwrap_or(1);
+    if !(1..=6).contains(&version) {
+        return Err(io::Error::other("unknown version"));
+    }
     let empty = Adapter::default();
     let previous = store.as_ref().map_or(&empty, AdapterStore::adapter);
     let mut active = build(S::default(), version, previous).map_err(io::Error::other)?;
@@ -115,19 +98,22 @@ pub fn run<S: Default>(build: fn(S, u8, &Adapter) -> Build<S>) -> io::Result<()>
         store.save(version.into(), &active.adapter())?;
     }
     serve_frames(io::stdin().lock(), io::stdout().lock(), |cmd| match cmd {
-        Command::Api(req) => Response::Api(active.call(req)),
+        Command::Api(req) => Response::Api(active.handle(req)),
         Command::Inspect(Inspect::Status {}) => Response::Status {
             version,
-            adaptation: active.report().clone(),
+            adaptation: active.adaptation().clone(),
         },
         Command::Control(Update { update }) => {
             if FIXED.is_some() {
                 return Response::Api(Reply::Error("this build has a fixed revision".into()));
             }
+            if !(1..=6).contains(&update) {
+                return Response::Api(Reply::Error("unknown version".into()));
+            }
             if update == version {
                 return Response::Api(Reply::Accepted(true));
             }
-            match build(active.state_copy(), update, &active.adapter()) {
+            match build(active.state().clone(), update, &active.adapter()) {
                 Ok(next) => {
                     if let Some(store) = &mut store
                         && let Err(e) = store.save(update.into(), &next.adapter())

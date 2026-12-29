@@ -18,15 +18,46 @@ pub struct Function {
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    Commands {},
+    Call {
+        command: crate::CommandSpec,
+        args: serde_json::Value,
+        execute: bool,
+    },
     Discover {},
-    Read { name: String },
-    Write { name: String, value: i64 },
+    Describe {},
+    Preview {
+        channel: crate::Channel,
+        value: i64,
+    },
+    Deliver {
+        channel: crate::Channel,
+        value: i64,
+    },
+    Read {
+        name: String,
+    },
+    Write {
+        name: String,
+        value: i64,
+    },
 }
 
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(rename_all = "snake_case")]
 pub enum Reply {
+    Commands(Vec<crate::CommandSpec>),
+    Result {
+        executed: bool,
+        value: serde_json::Value,
+    },
     Functions(Vec<Function>),
+    Channels(Vec<crate::Channel>),
+    Effect {
+        name: String,
+        before: i64,
+        after: i64,
+    },
     Value(i64),
     Accepted(bool),
     Error(String),
@@ -51,6 +82,11 @@ impl Host {
     fn handle(&self, request: Request) -> Reply {
         let find = |name: &str| self.0.iter().find(|(key, _)| *key == name).map(|(_, f)| f);
         match request {
+            Request::Commands {} => Reply::Commands(vec![]),
+            Request::Call { .. } => Reply::Error("unknown command".into()),
+            Request::Preview { .. } | Request::Deliver { .. } | Request::Describe {} => {
+                Reply::Error("no discovery metadata".into())
+            }
             Request::Discover {} => Reply::Functions(
                 self.0
                     .iter()

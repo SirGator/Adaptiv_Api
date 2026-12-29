@@ -10,6 +10,7 @@ const MAX_REPLY: usize = 1024 * 1024;
 
 /// One child process per session. Use `finish` to close stdin and verify exit.
 pub struct LocalClient {
+    pub(crate) session: u64,
     process: Child,
     replies: BufReader<ChildStdout>,
 }
@@ -18,7 +19,13 @@ impl LocalClient {
     pub fn spawn(cmd: &mut Command) -> io::Result<Self> {
         let mut process = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         let replies = BufReader::new(process.stdout.take().expect("piped stdout"));
-        Ok(Self { process, replies })
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Ok(Self {
+            process,
+            replies,
+            session: NEXT.fetch_add(1, Ordering::Relaxed),
+        })
     }
 
     /// One framed exchange, also usable for demo-specific commands.
@@ -57,6 +64,13 @@ impl LocalClient {
         match self.request(Request::Discover {})? {
             Reply::Functions(list) => Ok(list),
             _ => Err(io::Error::other("discovery failed")),
+        }
+    }
+
+    pub fn describe(&mut self) -> io::Result<Vec<crate::Channel>> {
+        match self.request(Request::Describe {})? {
+            Reply::Channels(list) => Ok(list),
+            _ => Err(io::Error::other("description unavailable")),
         }
     }
 

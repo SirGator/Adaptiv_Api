@@ -1,9 +1,27 @@
 //! Deterministic probing of isolated copies. Store only the changed coordinate
 //! instead of retaining a full snapshot for every probe of every writer.
-use crate::{Adaptation, Experiment, Reader, adapter::Link, adaptive::snapshot};
+use crate::{Adaptation, Coupling, Reader, adapter::Link, adaptive::snapshot};
 
-const TRAINING: usize = 3;
-const HOLDOUT: usize = 2;
+pub(crate) const TRAINING: usize = 3;
+pub(crate) const HOLDOUT: usize = 2;
+
+pub(crate) fn affine((x0, y0): (i64, i64), (x1, y1): (i64, i64)) -> Option<(i128, i128)> {
+    let dx = i128::from(x1) - i128::from(x0);
+    let dy = i128::from(y1) - i128::from(y0);
+    if dx == 0 || dy == 0 || dy % dx != 0 {
+        return None;
+    }
+    let slope = dy / dx;
+    let offset = i128::from(y0).checked_sub(slope.checked_mul(x0.into())?)?;
+    Some((slope, offset))
+}
+
+pub(crate) fn predicts(slope: i128, offset: i128, input: i64, actual: i64) -> bool {
+    slope
+        .checked_mul(input.into())
+        .and_then(|y| y.checked_add(offset))
+        == Some(actual.into())
+}
 
 struct Sample {
     input: i64,
@@ -18,12 +36,12 @@ pub(crate) struct Evidence {
 impl Evidence {
     /// Bit x-1 records whether the current writer accepted input x. The mask
     /// is only a comparison signal; it is never used to authorize a write.
-    pub fn collect<S: Clone, const N: usize>(
+    pub fn collect<S: Clone>(
         state: &S,
-        readers: &[Reader<S>; N],
-        write: fn(&mut S, i64) -> bool,
-        baseline: &[i64; N],
-        preserves_read_only: impl Fn(&S) -> bool,
+        readers: &[Reader<S>],
+        (writer, write): crate::Writer<S>,
+        baseline: &[i64],
+        validate: impl Fn(&S) -> Result<(), &'static str>,
         report: &mut Adaptation,
     ) -> Result<Self, &'static str> {
         let mut accepted = Vec::with_capacity(u16::BITS as usize);
@@ -35,9 +53,7 @@ impl Evidence {
             if !write(&mut trial, input) {
                 continue;
             }
-            if !preserves_read_only(&trial) {
-                return Err("writer changes a read-only channel");
-            }
+            validate(&trial)?;
             mask |= 1 << bit;
             let mut changes = snapshot(&trial, readers)
                 .into_iter()
@@ -46,6 +62,16 @@ impl Evidence {
             let change = changes.next();
             if changes.next().is_some() {
                 return Err("ambiguous or unverified mapping");
+            }
+            if let Some((j, after)) = change {
+                crate::observation::change(
+                    crate::Phase::Probe,
+                    writer,
+                    input,
+                    readers[j].0,
+                    baseline[j],
+                    after,
+                );
             }
             accepted.push(Sample { input, change });
         }
@@ -63,26 +89,26 @@ impl Evidence {
         })
     }
 
-    pub fn train<const N: usize>(
+    pub fn train(
         &self,
-        network: &mut Experiment<N>,
+        network: &mut Coupling,
         source: usize,
         report: &mut Adaptation,
-    ) {
+    ) -> Result<(), &'static str> {
         for (target, _, _) in self.changes().take(TRAINING) {
-            network.observe(
-                std::array::from_fn(|k| k == source),
-                std::array::from_fn(|k| k == target),
-            );
+            network
+                .observe_change(source, target)
+                .map_err(|_| "invalid observation")?;
             report.learning_frames += 1;
         }
+        Ok(())
     }
 
     pub fn verifies(&self, target: usize) -> bool {
         self.changes().skip(TRAINING).all(|(j, _, _)| j == target)
     }
 
-    fn matches(&self, target: usize, baseline: i64, slope: i128, offset: i128) -> bool {
+    pub(crate) fn matches(&self, target: usize, baseline: i64, slope: i128, offset: i128) -> bool {
         self.accepted.iter().all(|sample| {
             let actual = match sample.change {
                 Some((j, value)) if j == target => value,
@@ -91,10 +117,7 @@ impl Evidence {
                 // predicted output already equalled the original reading.
                 None => baseline,
             };
-            slope
-                .checked_mul(sample.input.into())
-                .and_then(|y| y.checked_add(offset))
-                == Some(i128::from(actual))
+            predicts(slope, offset, sample.input, actual)
         })
     }
 
@@ -106,9 +129,8 @@ impl Evidence {
         let mut changes = self.changes();
         let (_, x0, y0) = changes.next().ok_or("missing first observation")?;
         let (_, x1, y1) = changes.next().ok_or("missing second observation")?;
-        let slope = (i128::from(y1) - i128::from(y0)) / i128::from(x1 - x0);
-        let offset = i128::from(y0) - slope * i128::from(x0);
-        if slope == 0 || !self.matches(target, baseline, slope, offset) {
+        let (slope, offset) = affine((x0, y0), (x1, y1)).ok_or("inconsistent transformation")?;
+        if !self.matches(target, baseline, slope, offset) {
             return Err("inconsistent transformation");
         }
         Ok((slope, offset))

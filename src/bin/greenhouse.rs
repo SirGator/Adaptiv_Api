@@ -1,129 +1,100 @@
 mod demo;
-use autoapi::{Adapter, adaptive_host};
+use autoapi::{Adapter, AutoApi, Policy};
 
 #[derive(Clone)]
 struct Greenhouse {
-    temperature: i64,
-    humidity: i64,
-    vent: i64,
+    temperature_celsius: i64,
+    humidity_percent: i64,
+    vent_percent: i64,
     motor_step: i64,
-    shade: i64,
+    shade_percent: i64,
 }
 impl Default for Greenhouse {
     fn default() -> Self {
         Self {
-            temperature: 20,
-            humidity: 50,
-            vent: 0,
+            temperature_celsius: 20,
+            humidity_percent: 50,
+            vent_percent: 0,
             motor_step: 10,
-            shade: 0,
+            shade_percent: 0,
         }
     }
 }
+#[autoapi::discover]
 impl Greenhouse {
-    fn temperature(&self) -> i64 {
-        self.temperature
+    pub fn temperature(&self) -> i64 {
+        self.temperature_celsius
     }
-    fn humidity(&self) -> i64 {
-        self.humidity
+    pub fn humidity(&self) -> i64 {
+        self.humidity_percent
     }
-    fn vent(&self) -> i64 {
-        self.vent
+    #[autoapi(versions(2, 3, 4, 5, 6))]
+    pub fn vent(&self) -> i64 {
+        self.vent_percent
     }
-    fn heat(&mut self, x: i64) -> bool {
+    #[autoapi(versions(1))]
+    pub fn heat(&mut self, x: i64) -> bool {
         if !(0..=30).contains(&x) {
             return false;
         }
-        self.temperature = 10 + x;
+        self.temperature_celsius = 10 + x;
         true
     }
-    fn mist(&mut self, x: i64) -> bool {
+    #[autoapi(versions(1))]
+    pub fn mist(&mut self, x: i64) -> bool {
         if !(0..=20).contains(&x) {
             return false;
         }
-        self.humidity = 5 * x;
+        self.humidity_percent = 5 * x;
         true
     }
-    fn thermostat(&mut self, x: i64) -> bool {
+    #[autoapi(versions(2, 3, 4, 5, 6))]
+    pub fn thermostat(&mut self, x: i64) -> bool {
         if !(0..=30).contains(&x) {
             return false;
         }
-        self.temperature = 40 - x;
+        self.temperature_celsius = 40 - x;
         true
     }
-    fn spray(&mut self, x: i64) -> bool {
+    #[autoapi(versions(2, 3, 4, 5, 6))]
+    pub fn spray(&mut self, x: i64) -> bool {
         if !(0..=100).contains(&x) {
             return false;
         }
-        self.humidity = x;
+        self.humidity_percent = x;
         true
     }
-    fn motor(&mut self, x: i64) -> bool {
+    #[autoapi(versions(2, 4, 5, 6))]
+    pub fn motor(&mut self, x: i64) -> bool {
         if !(0..=100 / self.motor_step).contains(&x) {
             return false;
         }
-        self.vent = self.motor_step * x;
+        self.vent_percent = self.motor_step * x;
         true
     }
-    fn shade(&self) -> i64 {
-        self.shade
+    #[autoapi(versions(5, 6))]
+    pub fn shade(&self) -> i64 {
+        self.shade_percent
     }
-    fn screen(&mut self, x: i64) -> bool {
+    #[autoapi(versions(5))]
+    pub fn screen(&mut self, x: i64) -> bool {
         if !(0..=100).contains(&x) {
             return false;
         }
-        self.shade = 100 - x;
+        self.shade_percent = 100 - x;
         true
     }
-    fn faulty(&mut self, x: i64) -> bool {
-        self.vent = x * x;
+    #[autoapi(versions(3))]
+    pub fn faulty(&mut self, x: i64) -> bool {
+        self.vent_percent = x * x;
         true
     }
 }
 
-fn build(mut s: Greenhouse, v: u8, previous: &Adapter) -> demo::Build<Greenhouse> {
-    // The method name stays the same when the actuator resolution changes.
-    s.motor_step = if v >= 4 { 2 } else { 10 };
-    match demo::FIXED.unwrap_or(v) {
-        1 => Ok(Box::new(adaptive_host!(
-            s, Greenhouse,
-            read [temperature, humidity],
-            write [heat, mist],
-            previous = previous
-        )?)),
-        2 => Ok(Box::new(adaptive_host!(
-            s, Greenhouse,
-            read [humidity, vent, temperature],
-            write [motor, thermostat, spray],
-            previous = previous
-        )?)),
-        3 => Ok(Box::new(adaptive_host!(
-            s, Greenhouse,
-            read [humidity, vent, temperature],
-            write [faulty, thermostat, spray],
-            previous = previous
-        )?)),
-        4 => Ok(Box::new(adaptive_host!(
-            s, Greenhouse,
-            read [temperature, humidity, vent],
-            write [spray, motor, thermostat],
-            previous = previous
-        )?)),
-        5 => Ok(Box::new(adaptive_host!(
-            s, Greenhouse,
-            read [vent, shade, temperature, humidity],
-            write [thermostat, screen, spray, motor],
-            previous = previous
-        )?)),
-        6 => Ok(Box::new(adaptive_host!(
-            s, Greenhouse,
-            read [temperature, humidity, vent],
-            write [spray, motor, thermostat],
-            read_only [shade],
-            previous = previous
-        )?)),
-        _ => Err("unknown version"),
-    }
+fn build(mut state: Greenhouse, revision: u8, previous: &Adapter) -> demo::Build<Greenhouse> {
+    // The same motor gets a finer resolution with the new firmware.
+    state.motor_step = if revision >= 4 { 2 } else { 10 };
+    AutoApi::with_adapter(state, Policy::isolated().revision(revision), previous)
 }
 
 fn main() -> std::io::Result<()> {

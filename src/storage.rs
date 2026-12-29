@@ -10,7 +10,7 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-const FORMAT: u16 = 1;
+const FORMAT: u16 = 2;
 const MAX_BYTES: usize = 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
@@ -102,7 +102,10 @@ impl AdapterStore {
             return Err(invalid("adapter file too large"));
         }
         let checkpoint: Checkpoint = serde_json::from_slice(&bytes)?;
-        if checkpoint.format != FORMAT || checkpoint.application != application {
+        // Format 1 had no discovered signatures. A legacy link still has
+        // to pass current probes and cannot seed a discovered binding.
+        let legacy = checkpoint.format == 1 && checkpoint.links.iter().all(|l| l.schema.is_none());
+        if (!legacy && checkpoint.format != FORMAT) || checkpoint.application != application {
             return Err(invalid("unsupported adapter format or wrong application"));
         }
         validate(&checkpoint.links, &checkpoint.read_only)?;

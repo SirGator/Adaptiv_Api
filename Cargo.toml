@@ -1,0 +1,15 @@
+[workspace]
+members = ["crates/autoapi-learning"]
+resolver = "3"
+
+[package]
+name = "autoapi"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+autoapi-learning = { path = "crates/autoapi-learning" }
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+tempfile = "3"

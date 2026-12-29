@@ -1,0 +1,9 @@
+[package]
+name = "autoapi-learning"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+nerva = { path = "../../../NERVA", features = ["checkpoint"] }
+serde = { version = "1", features = ["derive"] }

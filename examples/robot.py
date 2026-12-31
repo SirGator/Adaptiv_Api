@@ -20,6 +20,30 @@ route = {
     }},
     "output": {"object": {"label": "text", "motor_rpm": "integer", "count": "integer"}},
 }
+route_preview = {
+    **route,
+    "name": "preview_route",
+    "output": route["input"],
+}
+route_target = {
+    "meaning": "demo.navigation.route",
+    "command": route_preview,
+    "input": {"object": {
+        "label": {"meaning": "route_label", "type": "text"},
+        "reverse": {"meaning": "reverse", "type": "bool"},
+        "rpm": {"meaning": "motor_speed_rpm", "type": "integer"},
+        "points": {
+            "meaning": "waypoints",
+            "type": {"list": {"object": {
+                axis: {
+                    "meaning": axis,
+                    "type": {"length": {"unit": "metre", "frame": "demo.hall_a"}},
+                }
+                for axis in ("x", "y")
+            }}},
+        },
+    }},
+}
 
 
 def valid_route(args):
@@ -35,14 +59,26 @@ def valid_route(args):
 
 def handle(request, state):
     op = request.get("op")
+    if op == "describe_structured":
+        return {"structured": {"sources": [], "targets": [route_target] if writable else []}}, state
     if op == "commands":
-        return {"commands": [route] if writable else []}, state
+        return {"commands": [route, route_preview] if writable else []}, state
     if op == "call":
         args = request.get("args")
         execute = request.get("execute")
-        if (not writable or request.get("command") != route
+        command = request.get("command")
+        if (not writable or command not in (route, route_preview)
                 or type(execute) is not bool or not valid_route(args)):
             return {"error": "invalid route"}, state
+        if command == route_preview:
+            if execute:
+                return {"error": "preview only"}, state
+            waypoints = [(point["x"], point["y"]) for point in args["points"]]
+            interpreted = {
+                "points": [{"x": x, "y": y} for x, y in waypoints],
+                "label": args["label"], "reverse": args["reverse"], "rpm": args["rpm"],
+            }
+            return {"result": {"executed": False, "value": interpreted}}, state
         rpm = -args["rpm"] if args["reverse"] else args["rpm"]
         value = {"label": args["label"], "motor_rpm": rpm, "count": len(args["points"])}
         return {"result": {"executed": execute, "value": value}}, rpm if execute else state
@@ -83,7 +119,9 @@ def serve_http(port):
             if not isinstance(request, dict):
                 return self.send_error(400)
             expected = self.headers.get("X-AutoAPI-Instance")
-            if expected != instance and not (expected is None and request.get("op") in ("describe", "commands")):
+            if expected != instance and not (
+                expected is None and request.get("op") in ("describe", "commands", "describe_structured")
+            ):
                 return self.send_error(409)
             reply, state = handle(request, state)
             body = json.dumps(reply).encode()
@@ -99,10 +137,11 @@ def serve_http(port):
         server.serve_forever()
 
 
-if len(sys.argv) == 4 and sys.argv[2] == "--http":
-    serve_http(int(sys.argv[3]))
-else:
-    state = 0
-    for line in sys.stdin:
-        reply, state = handle(json.loads(line), state)
-        print(json.dumps(reply), flush=True)
+if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[2] == "--http":
+        serve_http(int(sys.argv[3]))
+    else:
+        state = 0
+        for line in sys.stdin:
+            reply, state = handle(json.loads(line), state)
+            print(json.dumps(reply), flush=True)

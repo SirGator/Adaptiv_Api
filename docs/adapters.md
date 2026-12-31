@@ -82,7 +82,7 @@ Anfrage selbst autorisieren. Die Optionen gelten nur für den Client.
 
 - Der Body enthält ein AutoAPI-JSON-Objekt. Antworten benötigen HTTP 200,
   ein JSON-Objekt unter 1 MiB und den Header `X-AutoAPI-Instance`.
-- Das erste `describe` oder `commands` darf ohne Instanzkennung erfolgen. Der Dienst
+- Das erste `describe`, `commands` oder `describe_structured` darf ohne Instanzkennung erfolgen. Der Dienst
   erzeugt bei jedem Start eine neue Kennung und prüft bei Folgeanfragen
   den vom Adapter zurückgesendeten Header vor jeder Wirkung. Bei Abweichung
   antwortet er mit HTTP 409. Die Kennung dient allein der Neustarterkennung.
@@ -131,3 +131,41 @@ target/debug/autoapi-call --execute route "$route" -- target/debug/autoapi-http 
   Wertebereiche vor jeder Wirkung prüfen. Vorschauen dürfen nichts verändern.
   Die Antwort ist kein unabhängiges Rücklesen. Fehler nach der Ausführung
   machen den Befehl nicht rückgängig.
+
+## Strukturierte Kopplung
+
+Der Planer veröffentlicht Routen mit Wegpunkten in Millimetern. Der Simulator
+erwartet Meter. Beide verwenden dasselbe Koordinatensystem. Die Kopplung
+ordnet die Felder nach ihren angegebenen Bedeutungen zu und ergänzt Drehzahl
+und Fahrtrichtung aus den expliziten Parametern.
+
+```sh
+cargo run --locked --bin autoapi-structured-link -- \
+  --params '{"rpm":25,"reverse":false}' \
+  python3 examples/planner.py -- python3 examples/robot.py simulator
+```
+
+In drei Vorschauen meldet der Simulator die interpretierten Argumente zurück.
+Die erste Route beginnt bei `(1.5, 0.25)` Metern. Der Motorzustand wird
+dabei nicht verändert. Für einen laufenden Simulator kann das Programm rechts
+vom Trennzeichen auch `target/debug/autoapi-http http://127.0.0.1:8765/autoapi`
+sein. Hierfür den HTTP-Adapter wie oben bauen und den Simulator starten.
+
+- `describe_structured` liefert `{"structured":{"sources":[...],"targets":[...]}}`.
+  Quellen veröffentlichen `name`, `revision`, `meaning` und `output`.
+  Ziele veröffentlichen `command`, `meaning` und `input`.
+  Die [Schemas des Planers](../examples/planner.py) und
+  [des Simulators](../examples/robot.py) zeigen den vollständigen Vertrag.
+- `read_structured` fordert mit `name` und `revision` ein aktuelles
+  `structured_value` an. Der Host prüft die Revision. Anzeige- und
+  Feldnamen dürfen abweichen. Die Bedeutungskennungen müssen übereinstimmen.
+  Für Längen müssen auch die Kennungen des Koordinatensystems übereinstimmen.
+- Die Bridge erwartet genau ein passendes Paar. Fehlende Argumente auf
+  oberster Ebene können über `--params` ergänzt werden. Widersprüche,
+  Mehrdeutigkeiten und abweichende Vorschauantworten führen zum Abbruch.
+  Ändert sich einer der Kataloge während der Prüfung, verfällt das Ergebnis.
+  Der nächste Aufruf ermittelt die Zuordnung aus den aktuellen Katalogen.
+- Der Vorschau-Befehl verwendet für die Antwort dieselbe Form wie für
+  die Eingabe und meldet darin die vom Ziel interpretierten Argumente.
+  Die Bridge vergleicht diese mit den erwarteten Werten. Die strukturierte
+  Kopplung führt keine Befehle aus und setzt vertrauenswürdige Hosts voraus.

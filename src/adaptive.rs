@@ -391,6 +391,8 @@ impl<S: Clone> AutoApi<S> {
     }
     pub fn handle(&mut self, req: Request) -> Reply {
         match req {
+            Request::DescribeStructured {} => Reply::Structured(Default::default()),
+            Request::ReadStructured { .. } => Reply::Error("unknown structured source".into()),
             Request::Commands {} => Reply::Commands(vec![]),
             Request::Call { .. } => Reply::Error("unknown command".into()),
             Request::Preview { channel, value } => {

@@ -15,6 +15,9 @@ Das Beispiel koppelt einen Python-Sensor mit einem simulierten Roboterantrieb.
 Beide laufen ohne Rust-Abhängigkeit. Standardmäßig bleibt es bei der Vorschau.
 Für laufende Dienste gibt es den optionalen [HTTP-Adapter](docs/adapters.md#laufende-dienste-über-http-und-https).
 [Strukturierte Befehle](docs/adapters.md#strukturierte-befehle) unterstützen Texte, Listen und verschachtelte Parameter.
+Die [strukturierte Kopplung](docs/adapters.md#strukturierte-kopplung) ordnet
+beispielsweise die Wegpunkte eines Planers dem Vorschau-Befehl eines
+Roboter-Simulators zu und rechnet Millimeter in Meter um.
 
 ## Stufe 2 · Funktionen ohne Registrierungsliste entdecken
 

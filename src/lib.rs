@@ -92,6 +92,7 @@ mod native;
 mod observation;
 mod semantics;
 mod storage;
+mod structured;
 mod survey;
 
 pub use adapter::{Adaptation, Adapter};
@@ -105,6 +106,10 @@ pub use native::{Function, Handler, Host, Reply, Request, Signature, serve_frame
 pub use observation::{Datum, Event, Phase, Trace, observe};
 pub use semantics::{Basis, Channel, Effect, Meaning, Quantity, Unit};
 pub use storage::AdapterStore;
+pub use structured::{
+    Field, FieldType, LengthUnit, StructuredCatalog, StructuredPreview, StructuredSource,
+    StructuredTarget, preview_structured,
+};
 pub use survey::{Hypothesis, Survey};
 
 #[doc(hidden)]

@@ -60,7 +60,10 @@ impl Endpoint {
             .body(serde_json::to_vec(&req)?);
         if let Some(id) = &self.instance {
             post = post.header(INSTANCE, id);
-        } else if !matches!(req, Request::Describe {} | Request::Commands {}) {
+        } else if !matches!(
+            req,
+            Request::Describe {} | Request::Commands {} | Request::DescribeStructured {}
+        ) {
             return Ok(Reply::Error("describe first".into()));
         }
         let response = post.send().map_err(|e| io::Error::other(e.without_url()))?;

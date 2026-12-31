@@ -64,6 +64,18 @@ fn delivery_requires_opt_in_and_matching_server_instance() {
     assert_eq!(observer.read("motor_rpm").unwrap(), 30);
     sender.execute_command(&spec, &args).unwrap();
     assert_eq!(observer.read("motor_rpm").unwrap(), 15);
+    let mut planner =
+        LocalClient::spawn(Command::new("python3").arg("examples/planner.py")).unwrap();
+    let mut previewer = adapter(&url, false);
+    let params = serde_json::json!({"rpm":25,"reverse":false});
+    let preview =
+        autoapi::preview_structured(&mut planner, &mut previewer, params.as_object().unwrap())
+            .unwrap();
+    assert_eq!(
+        preview.observations[0]["points"][0],
+        serde_json::json!({"x":1.5,"y":0.25})
+    );
+    assert_eq!(observer.read("motor_rpm").unwrap(), 15);
     drop(server);
     let port = reqwest::Url::parse(&url).unwrap().port().unwrap();
     let (_server, new_url) = start(&port.to_string());

@@ -18,6 +18,11 @@ pub struct Function {
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    DescribeStructured {},
+    ReadStructured {
+        name: String,
+        revision: u32,
+    },
     Commands {},
     Call {
         command: crate::CommandSpec,
@@ -46,6 +51,8 @@ pub enum Request {
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(rename_all = "snake_case")]
 pub enum Reply {
+    Structured(crate::StructuredCatalog),
+    StructuredValue(serde_json::Value),
     Commands(Vec<crate::CommandSpec>),
     Result {
         executed: bool,
@@ -82,6 +89,8 @@ impl Host {
     fn handle(&self, request: Request) -> Reply {
         let find = |name: &str| self.0.iter().find(|(key, _)| *key == name).map(|(_, f)| f);
         match request {
+            Request::DescribeStructured {} => Reply::Structured(Default::default()),
+            Request::ReadStructured { .. } => Reply::Error("unknown structured source".into()),
             Request::Commands {} => Reply::Commands(vec![]),
             Request::Call { .. } => Reply::Error("unknown command".into()),
             Request::Preview { .. } | Request::Deliver { .. } | Request::Describe {} => {
